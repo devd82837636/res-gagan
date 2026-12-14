@@ -10,13 +10,32 @@ def _need(name):
         raise SystemExit(f"Missing env variable: {name}")
     return value
 
+def _int(name, default):
+    return int(os.getenv(name, "").strip() or default)
+
 API_ID = int(_need("API_ID"))
 API_HASH = _need("API_HASH")
 BOT_TOKEN = _need("BOT_TOKEN")
 MONGO_DB = _need("MONGO_DB")
 MASTER_KEY = _need("MASTER_KEY")
 OWNER_ID = [int(x) for x in _need("OWNER_ID").split()]
-ALLOW_PUBLIC = os.getenv("ALLOW_PUBLIC", "0") == "1"
-BATCH_LIMIT = int(os.getenv("BATCH_LIMIT", "100"))
 DB_NAME = os.getenv("DB_NAME", "saver_bot")
-PORT = int(os.getenv("PORT", "10000"))
+PORT = _int("PORT", 10000)
+
+_force = os.getenv("FORCE_SUB", "").strip()
+FORCE_SUB = int(_force) if _force.lstrip("-").isdigit() else _force
+JOIN_LINK = os.getenv("JOIN_LINK", "").strip()
+ADMIN_CONTACT = os.getenv("ADMIN_CONTACT", "").strip()
+WELCOME_PHOTO = os.getenv("WELCOME_PHOTO", "").strip()
+
+FREE_BATCH_LIMIT = _int("FREE_BATCH_LIMIT", 5)
+PREMIUM_BATCH_LIMIT = _int("PREMIUM_BATCH_LIMIT", 500)
+FREE_TAG = os.getenv("FREE_TAG", "").strip()  # forced rename tag for free users
+UPI_ID = os.getenv("UPI_ID", "").strip()
+
+# key: (label, days, stars, rupees)
+PLANS = {
+    "day": ("1 din", 1, _int("STARS_DAY", 10), _int("INR_DAY", 10)),
+    "week": ("7 din", 7, _int("STARS_WEEK", 50), _int("INR_WEEK", 50)),
+    "month": ("30 din", 30, _int("STARS_MONTH", 150), _int("INR_MONTH", 150)),
+}

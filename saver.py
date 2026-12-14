@@ -8,11 +8,37 @@ from pyrogram.errors import FloodWait
 
 MAX_SIZE = 2000 * 1024 * 1024  # bot upload limit
 MEDIA = ("video", "document", "audio", "photo", "voice", "video_note", "animation", "sticker")
+EXT = {"video": ".mp4", "animation": ".mp4", "video_note": ".mp4", "photo": ".jpg",
+       "audio": ".mp3", "voice": ".ogg", "sticker": ".webp"}
 
 def safe_name(name):
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", os.path.basename(name or "")).strip(" .")
     stem, ext = os.path.splitext(name)
     return stem[:80] + ext[:10]
+
+def apply_rules(text, prefs):
+    for old, new in prefs.get("replace", []):
+        text = text.replace(old, new)
+    for word in prefs.get("remove", []):
+        text = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", "", text)
+    return text.strip()
+
+def new_name(name, prefs):
+    stem, ext = os.path.splitext(name)
+    stem = apply_rules(stem, prefs)
+    if prefs.get("rename"):
+        stem = f"{stem} {prefs['rename']}"
+    return safe_name(stem + ext) or name
+
+def build_caption(msg, prefs):
+    original = str(getattr(msg.caption, "markdown", msg.caption) or "")
+    custom = prefs.get("caption", "")
+    changed = apply_rules(original, prefs) if original else ""
+    if not custom and changed == original.strip():
+        return ({"caption": msg.caption, "caption_entities": msg.caption_entities}
+                if msg.caption else {})
+    text = "\n\n".join(t for t in (changed, custom) if t)
+    return {"caption": text[:1024]}
 
 async def retry(func, *args, **kwargs):
     while True:
@@ -46,36 +72,67 @@ async def fetch(bot, user, chat, msg_id, private):
     return None, None
 
 def progress_reporter(status, label):
-    last = [0.0]
+    start, last = time.time(), [0.0]
     async def report(done, total):
-        if time.time() - last[0] < 5 or not total:
+        now = time.time()
+        if not total or (now - last[0] < 5 and done < total):
             return
-        last[0] = time.time()
+        last[0] = now
+        speed = done / max(now - start, 1)
+        eta = int((total - done) / speed) if speed else 0
+        filled = int(done * 10 / total)
         try:
-            await status.edit_text(f"{label}: {done * 100 / total:.0f}%")
+            await status.edit_text(
+                f"{label}\n[{'■' * filled}{'□' * (10 - filled)}] {done * 100 / total:.0f}%\n"
+                f"{done / 1048576:.1f} / {total / 1048576:.1f} MB\n"
+                f"Speed: {speed / 1048576:.2f} MB/s | ETA: {eta // 60}m {eta % 60}s")
         except Exception:
             pass
     return report
 
-async def deliver(bot, source, msg, dest, status):
-    """Send msg to dest. Returns True on success."""
+async def ffmpeg_jpg(source, out, seek=0):
+    """Make a <=320px JPEG (Telegram thumbnail limit). Returns path or None."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-ss", str(seek), "-i", source, "-frames:v", "1",
+            "-vf", "scale=320:320:force_original_aspect_ratio=decrease", out,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        await asyncio.wait_for(proc.wait(), 60)
+    except Exception as e:
+        print(f"ffmpeg failed: {e}")
+        return None
+    return out if os.path.exists(out) else None
+
+async def deliver(sender, source, msg, dest, status, prefs, reply_to=None):
+    """Send msg to dest through `sender`. Returns True on success."""
+    where = {"reply_to_message_id": reply_to} if reply_to else {}
     if msg.text:
-        await retry(bot.send_message, dest, msg.text, entities=msg.entities)
+        text = str(getattr(msg.text, "markdown", msg.text))
+        changed = apply_rules(text, prefs)
+        if changed == text.strip():
+            await retry(sender.send_message, dest, msg.text, entities=msg.entities, **where)
+        else:
+            await retry(sender.send_message, dest, changed or ".", **where)
         return True
 
     kind = next((k for k in MEDIA if getattr(msg, k, None)), None)
     if not kind:
         return False
     media = getattr(msg, kind)
-    caption = {}
-    if msg.caption and kind not in ("sticker", "video_note"):
-        caption = {"caption": msg.caption, "caption_entities": msg.caption_entities}
-    send = getattr(bot, f"send_{kind}")
+    caption = {} if kind in ("sticker", "video_note") else build_caption(msg, prefs)
+    send = getattr(sender, f"send_{kind}")
 
-    # Fast path: file_id is only valid for the client that fetched it.
-    if source is bot:
+    original = safe_name(getattr(media, "file_name", None))
+    name = original or f"file_{msg.id}{EXT.get(kind, '')}"
+    renameable = kind in ("video", "document", "audio", "animation")
+    final = new_name(name, prefs) if renameable else name
+    custom_thumb = prefs.get("thumb") if renameable else None
+
+    # Fast path: file_id only works for the client that fetched it,
+    # and it cannot change the file name or thumbnail.
+    if source is sender and final == name and not custom_thumb:
         try:
-            await retry(send, dest, media.file_id, **caption)
+            await retry(send, dest, media.file_id, **caption, **where)
             return True
         except Exception as e:
             print(f"Direct send failed, downloading instead: {e}")
@@ -84,30 +141,35 @@ async def deliver(bot, source, msg, dest, status):
         raise ValueError("File 2 GB se badi hai")
 
     with tempfile.TemporaryDirectory() as tmp:
-        default_ext = {"video": ".mp4", "animation": ".mp4", "video_note": ".mp4",
-                       "photo": ".jpg", "audio": ".mp3", "voice": ".ogg",
-                       "sticker": ".webp"}.get(kind, "")
-        name = safe_name(getattr(media, "file_name", None)) or f"file_{msg.id}{default_ext}"
-        path = await retry(source.download_media, msg, file_name=os.path.join(tmp, name),
+        path = await retry(source.download_media, msg, file_name=os.path.join(tmp, final),
                            progress=progress_reporter(status, "Downloading"))
         if not path:
             return False
 
-        extra = dict(caption)
+        extra = {**caption, **where}
         for field in ("duration", "width", "height", "performer", "title"):
             if kind in ("video", "audio", "voice", "animation") and getattr(media, field, None):
                 extra[field] = getattr(media, field)
         if kind == "video_note":
-            extra = {"duration": media.duration or 0, "length": media.length or 1}
+            extra.update(duration=media.duration or 0, length=media.length or 1)
         if kind == "video":
             extra["supports_streaming"] = True
-        thumbs = getattr(media, "thumbs", None)
-        if thumbs and kind in ("video", "document", "audio", "animation"):
-            try:
-                extra["thumb"] = await source.download_media(
-                    thumbs[-1].file_id, file_name=os.path.join(tmp, "thumb.jpg"))
-            except Exception:
-                pass
+        if renameable:
+            thumb_path = os.path.join(tmp, "thumb.jpg")
+            thumb = None
+            if custom_thumb:
+                with open(thumb_path, "wb") as f:
+                    f.write(custom_thumb)
+                thumb = thumb_path
+            elif kind == "video":
+                thumb = await ffmpeg_jpg(path, thumb_path, (getattr(media, "duration", 0) or 0) // 2)
+            if not thumb and getattr(media, "thumbs", None):
+                try:
+                    thumb = await source.download_media(media.thumbs[-1].file_id, file_name=thumb_path)
+                except Exception:
+                    pass
+            if thumb:
+                extra["thumb"] = thumb
         if kind != "sticker":
             extra["progress"] = progress_reporter(status, "Uploading")
         await retry(send, dest, path, **extra)
