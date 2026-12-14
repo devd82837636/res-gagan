@@ -53,6 +53,24 @@ async def refund_quota(uid):
 async def reset_quota(uid):
     await set_fields(uid, used_today=0)
 
+# ---- referrals ----
+async def set_referrer(uid, referrer):
+    """Only a brand new user can be referred, and never by themselves."""
+    if uid == referrer or await users.find_one({"user_id": uid}):
+        return
+    if await users.find_one({"user_id": referrer}):
+        await set_fields(uid, referred_by=referrer)
+
+async def claim_referral(uid):
+    """Return the referrer exactly once, when the new user gets in."""
+    doc = await users.find_one_and_update(
+        {"user_id": uid, "referred_by": {"$exists": True}, "ref_done": {"$exists": False}},
+        {"$set": {"ref_done": True}})
+    if not doc:
+        return None
+    await users.update_one({"user_id": doc["referred_by"]}, {"$inc": {"referrals": 1}})
+    return doc["referred_by"]
+
 async def total_users():
     return await users.count_documents({})
 

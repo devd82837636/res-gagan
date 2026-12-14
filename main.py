@@ -18,6 +18,7 @@ from config import (ADMIN_CONTACT, DELAY, FREE_BATCH_LIMIT, FREE_DAILY_LIMIT, FR
                     PREMIUM_BATCH_LIMIT, WELCOME_PHOTO, YOUTUBE_LINK)
 from core import Button, Markup, bot, can_manage, joined, private, states, tasks
 from links import parse_link
+from urllib.parse import quote
 from saver import deliver, fetch, retry
 
 log = logging.getLogger("saver")
@@ -27,17 +28,47 @@ USAGE = ("Sahi link bhejo, jaise:\n"
          "Public: https://t.me/ChannelName/101\n"
          "Private: https://t.me/c/123456/101 (pehle /login)\n"
          "Range: https://t.me/ChannelName/101-110")
+START_TEXT = ("👋 𝗛𝗜 {name}\n\n"
+              "𝙄 𝘾𝘼𝙉 𝙎𝘼𝙑𝙀 𝙋𝙐𝘽𝙇𝙄𝘾 𝙍𝙀𝙎𝙏𝙍𝙄𝘾𝙏𝙀𝘿 𝘾𝙃𝘼𝙉𝙉𝙀𝙇 𝘾𝙊𝙉𝙏𝙀𝙉𝙏\n\n\n"
+              "𝙎𝙚𝙣𝙙 𝙡𝙞𝙣𝙠 𝙡𝙞𝙠𝙚:\n"
+              "• https://t.me/channel/101-120")
 PAGES = [
-    "Saving:\nPost ka link ya range bhejo\n/stop - batch ya chalu step roko\n"
-    "/login - private channel ke liye\n/session - session string add karo\n/logout",
-    "Caption:\n/caption_above - upar/neeche\n/set_replace OLD | NEW\n/remove_replace OLD\n"
-    "/set_delete TEXT\n/remove_delete TEXT\n/set_footer TEXT\n/remove_footer",
-    "Files:\n/set_chat CHAT_ID\n/remove_chat\n/rename - file name tag\n/setthumb\n/rmthumb\n"
-    "/reset - sab settings hatao\n/setbot, /rembot (premium)",
-    "Account:\n/premium - mera plan aur prices\n/pay\n/transfer <user_id>\n/terms",
+    "**📥 Saving (1/4)**\n\n"
+    "**Single post:** link bhejo\n`https://t.me/ChannelName/101`\n\n"
+    "**Range:** ek saath kai posts\n`https://t.me/ChannelName/101-120`\n\n"
+    "**Private channel:** pehle /login, aap channel me joined ho\n`https://t.me/c/123456/101`\n\n"
+    "**/stop** - chal raha batch ya step rokta hai\nExample: `/stop`\n\n"
+    "**/login** - phone aur OTP se login\nExample: `/login`, phir `+919876543210`\n\n"
+    "**/session** - apni Pyrogram V2 session string add karo\nExample: `/session`, phir string paste karo\n\n"
+    "**/logout** - login hata do\nExample: `/logout`",
+    "**✏️ Caption (2/4)**\n\n"
+    "**/caption_above** - caption media ke upar/neeche\nExample: `/caption_above`\n\n"
+    "**/set_replace** - caption me shabd badlo\nExample: `/set_replace @oldchannel | @mychannel`\n\n"
+    "**/remove_replace** - replace rule hatao\nExample: `/remove_replace @oldchannel`\n\n"
+    "**/set_delete** - caption se text hatao\nExample: `/set_delete Join Now`\n\n"
+    "**/remove_delete** - delete rule hatao\nExample: `/remove_delete Join Now`\n\n"
+    "**/set_footer** - har caption ke end me text\nExample: `/set_footer Shared by @mychannel`\n\n"
+    "**/remove_footer** - footer hatao\nExample: `/remove_footer`",
+    "**📁 Files (3/4)**\n\n"
+    "**/set_chat** - files group/channel me bhejo (aap aur bot admin hon)\nExample: `/set_chat -1001234567890`\n\n"
+    "**/remove_chat** - wapas private chat me\nExample: `/remove_chat`\n\n"
+    "**/rename** - file name me tag\nExample: `/rename @mychannel`\n\n"
+    "**/setthumb** - apna thumbnail\nExample: `/setthumb`, phir photo bhejo\n\n"
+    "**/rmthumb** - thumbnail hatao\nExample: `/rmthumb`\n\n"
+    "**/reset** - sab settings saaf\nExample: `/reset`\n\n"
+    "**/setbot** - apne bot se files pao (premium)\nExample: `/setbot 123456:ABC-token`\n\n"
+    "**/rembot** - apna bot hatao\nExample: `/rembot`",
+    "**👤 Account (4/4)**\n\n"
+    "**/start** - bot shuru karo\nExample: `/start`\n\n"
+    "**/help** - ye help\nExample: `/help`\n\n"
+    "**/profile** - ID, plan, referrals, aaj ki limit\nExample: `/profile`\n\n"
+    "**/premium** - plans, payment aur transfer\nExample: `/premium`, phir `30 Days` dabao\n\n"
+    "**/terms** - niyam\nExample: `/terms`\n\n"
+    "**Referral:** /profile me apna link lo. Har naye user par 1 din premium free.",
 ]
 COMMANDS = [
-    ("start", "Start"), ("help", "Commands"), ("stop", "Stop batch or current step"),
+    ("start", "Start"), ("help", "All commands with examples"), ("profile", "My profile"),
+    ("premium", "Buy or transfer premium"), ("stop", "Stop batch or current step"),
     ("login", "Login"), ("logout", "Logout"), ("session", "Add session string"),
     ("set_chat", "Set target chat"), ("remove_chat", "Use private chat"),
     ("caption_above", "Caption above/below"), ("set_replace", "Replace text"),
@@ -45,8 +76,7 @@ COMMANDS = [
     ("remove_delete", "Remove a delete rule"), ("set_footer", "Set footer"),
     ("remove_footer", "Remove footer"), ("rename", "File name tag"), ("setthumb", "Set thumbnail"),
     ("rmthumb", "Remove thumbnail"), ("reset", "Reset settings"), ("setbot", "Add your bot"),
-    ("rembot", "Remove your bot"), ("premium", "My plan and prices"), ("pay", "Buy premium"),
-    ("transfer", "Transfer premium"), ("terms", "Terms")]
+    ("rembot", "Remove your bot"), ("terms", "Terms")]
 
 def help_markup(page):
     nav = []
@@ -194,23 +224,63 @@ async def reset_flow(uid):
     states.pop(uid, None)
     await login.abort(uid)
 
+async def reward_referrer(uid):
+    referrer = await db.claim_referral(uid)
+    if not referrer:
+        return
+    until = await db.add_premium(referrer, 1)
+    try:
+        await bot.send_message(referrer, "🎉 Naya referral! 1 din premium mila. "
+                                         f"Valid till {premium.ist(until)}")
+    except Exception as e:
+        log.warning("Referral notice failed: %s", e)
+
 @bot.on_message(filters.command("start") & private)
 async def start_cmd(_, m):
-    await reset_flow(m.from_user.id)
-    await db.register(m.from_user.id, m.from_user.first_name or "")
+    uid = m.from_user.id
+    await reset_flow(uid)
+    args = m.command[1:]
+    if args and args[0].startswith("ref_") and args[0][4:].isdigit():
+        await db.set_referrer(uid, int(args[0][4:]))  # before register()
+    await db.register(uid, m.from_user.first_name or "")
     if not await joined(m):
         return
+    await reward_referrer(uid)
     links = (("Telegram", JOIN_LINK), ("YouTube", YOUTUBE_LINK), ("Contact Admin", ADMIN_CONTACT))
     rows = [[Button(t, url=u)] for t, u in links if u]
-    rows.append([Button("Help", callback_data="help:0")])
-    text = (f"Namaste {html.escape(m.from_user.first_name or '')}!\n\nMain restricted posts save "
-            "kar sakta hoon. Link ya range bhejo; private ke liye /login karo.")
+    rows.append([Button("Help", callback_data="help:0"), Button("💎 Premium", callback_data="menu:premium")])
+    text = START_TEXT.format(name=html.escape(m.from_user.first_name or ""))
     if WELCOME_PHOTO:
         try:
             return await m.reply_photo(WELCOME_PHOTO, caption=text, reply_markup=Markup(rows))
         except Exception as e:
             log.warning("Welcome photo failed: %s", e)
     await m.reply_text(text, reply_markup=Markup(rows))
+
+@bot.on_callback_query(filters.regex(r"^menu:premium"))
+async def premium_button(_, q):
+    await q.message.reply_text(premium.plan_text(), reply_markup=premium.plan_markup())
+    await q.answer()
+
+@bot.on_message(filters.command("profile") & private)
+async def profile_cmd(_, m):
+    uid = m.from_user.id
+    doc = await db.get_user(uid)
+    until = doc["premium_until"]
+    paid = await db.is_premium(uid)
+    if uid in OWNER_ID:
+        plan = "Owner"
+    else:
+        plan = f"Premium (till {premium.day(until)})" if paid else "Free"
+    left = "Unlimited" if paid else (
+        f"{max(FREE_DAILY_LIMIT - await db.used_today(uid), 0)}/{FREE_DAILY_LIMIT} left")
+    username = (await bot.get_me()).username
+    link = f"https://t.me/{username}?start=ref_{uid}"
+    await m.reply_text(
+        f"👤 **Profile**\n\nID: `{uid}`\nPlan: {plan}\nReferrals: {doc.get('referrals', 0)}\n"
+        f"Today limit: {left}\n\nReferral link:\n`{link}`",
+        reply_markup=Markup([[Button("Share & earn 1 day premium",
+                                     url=f"https://t.me/share/url?url={quote(link, safe='')}")]]))
 
 @bot.on_message(filters.command("help") & private)
 async def help_cmd(_, m):
@@ -225,8 +295,8 @@ async def help_click(_, q):
         await q.message.edit_text(PAGES[page], reply_markup=help_markup(page))
     await q.answer()
 
-ADMIN_PROMPTS = {"add": "Bhejo: <user_id> <days>", "rem": "Bhejo: <user_id>",
-                 "reset_limit": "Bhejo: <user_id>"}
+ADMIN_PROMPTS = {"add": "Bhejo: USER_ID DAYS", "rem": "Bhejo: USER_ID",
+                 "reset_limit": "Bhejo: USER_ID"}
 
 async def admin_action(action, args):
     if action == "add":
@@ -235,7 +305,7 @@ async def admin_action(action, args):
         return await premium.admin_rem(args)
     if action == "reset_limit":
         if len(args) != 1 or not args[0].isdigit():
-            return "Format: <user_id>"
+            return "Format: USER_ID"
         await db.reset_quota(int(args[0]))
         return "Daily quota reset ho gaya."
     if action == "stats":
@@ -307,7 +377,7 @@ async def setbot_cmd(_, m):
     if not await db.is_premium(uid):
         return await m.reply_text("Custom bot sirf premium ke liye hai. /premium dekho.")
     if len(args) != 1:
-        return await m.reply_text("Use: /setbot <bot_token>")
+        return await m.reply_text("Use: /setbot BOT_TOKEN")
     try:
         await m.delete()
     except Exception:
@@ -323,7 +393,7 @@ async def rembot_cmd(_, m):
     await login.remove_bot(m.from_user.id)
     await m.reply_text("Custom bot hata diya.")
 
-@bot.on_message(filters.command("stop") & private)
+@bot.on_message(filters.command(["stop", "cancel"]) & private)
 async def stop_cmd(_, m):
     uid = m.from_user.id
     busy = uid in states or uid in login.pending
@@ -362,10 +432,13 @@ async def any_message(_, m):
         if kind == "admin":
             states.pop(uid)
             reply = await admin_action(extra, text.split()) if uid in OWNER_ID else "Not allowed."
-        elif kind == "utr":
-            reply = await premium.submit_utr(m, extra)
-            if not reply.startswith("UTR 12"):
+        elif kind == "shot":
+            finished, reply = await premium.submit_screenshot(m, extra)
+            if finished:
                 states.pop(uid, None)
+        elif kind == "transfer":
+            states.pop(uid)
+            reply = await premium.transfer(uid, text)
         else:
             reply = await settings.save_setting(m, extra)
             states.pop(uid, None)

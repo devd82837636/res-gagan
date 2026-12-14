@@ -38,9 +38,8 @@ YOUTUBE_LINK = os.getenv("YOUTUBE_LINK", "").strip()
 FREE_TAG = os.getenv("FREE_TAG", "").strip()  # forced rename tag for free users
 UPI_ID = os.getenv("UPI_ID", "").strip()
 
-# key: (label, days, stars, rupees)
+# key: (label, days, stars, rupees). Stars are priced higher so UPI stays cheaper.
 PLANS = {
-    "day": ("1 din", 1, _int("STARS_DAY", 10), _int("INR_DAY", 10)),
-    "week": ("7 din", 7, _int("STARS_WEEK", 50), _int("INR_WEEK", 50)),
-    "month": ("30 din", 30, _int("STARS_MONTH", 150), _int("INR_MONTH", 150)),
+    "d15": ("15 Days", 15, _int("STARS_15D", 50), _int("INR_15D", 40)),
+    "d30": ("30 Days", 30, _int("STARS_30D", 75), _int("INR_30D", 60)),
 }
