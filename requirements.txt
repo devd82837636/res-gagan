@@ -5,3 +5,4 @@ pymongo
 aiohttp
 cryptography
 python-dotenv
+qrcode[pil]
