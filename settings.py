@@ -4,7 +4,7 @@ import tempfile
 from pyrogram import filters
 
 import login
-from core import Button, Markup, bot, can_manage, private, states
+from core import bot, can_manage, private, states
 from db import get_user, set_fields, unset_fields, is_premium
 from saver import ffmpeg_jpg
 
@@ -28,7 +28,7 @@ def rules_list(doc, key):
 async def ask(uid, key):
     await login.abort(uid)
     states[uid] = ("set", key)
-    return PROMPTS[key] + "\n/cancel se rok sakte ho."
+    return PROMPTS[key] + "\n/stop se rok sakte ho."
 
 async def clear(uid, key):
     states.pop(uid, None)
@@ -81,29 +81,6 @@ async def remove_rule_cmd(_, m):
         return await m.reply_text("Ye rule nahi mila.")
     await set_fields(uid, **{key: left})
     await m.reply_text("Rule hata diya.")
-
-@bot.on_message(filters.command("settings") & private)
-async def settings_menu(_, m):
-    states.pop(m.from_user.id, None)
-    rows = [[("Set Chat", "set_chat"), ("Remove Chat", "remove_chat")],
-            [("Rename Tag", "rename"), ("Caption Upar/Neeche", "caption_above")],
-            [("Add Replace", "set_replace"), ("Add Delete", "set_delete")],
-            [("Set Footer", "set_footer"), ("Remove Footer", "remove_footer")],
-            [("Set Thumbnail", "setthumb"), ("Remove Thumbnail", "rmthumb")],
-            [("Reset All", "reset")]]
-    await m.reply_text("Settings chuno:", reply_markup=Markup(
-        [[Button(t, callback_data=f"set:{k}") for t, k in row] for row in rows]))
-
-@bot.on_callback_query(filters.regex(r"^set:"))
-async def settings_click(_, q):
-    uid, key = q.from_user.id, q.data.split(":", 1)[1]
-    if key == "caption_above":
-        await q.message.reply_text(await toggle_above(uid))
-    elif key in REMOVERS:
-        await q.message.reply_text(await clear(uid, key))
-    elif key in PROMPTS:
-        await q.message.reply_text(await ask(uid, key))
-    await q.answer()
 
 async def save_setting(m, key, value=None):
     """Save one setting. Returns the answer text."""

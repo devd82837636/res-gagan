@@ -101,7 +101,7 @@ async def handle(uid, text):
             try:
                 await client.check_password(text)
             except PasswordHashInvalid:
-                return "Galat password, dobara bhejo ya /cancel."
+                return "Galat password, dobara bhejo ya /stop."
         await save_secret(uid, "session", await client.export_session_string())
         await abort(uid)
         await _stop(clients, uid)

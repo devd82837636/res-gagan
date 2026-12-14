@@ -28,26 +28,25 @@ USAGE = ("Sahi link bhejo, jaise:\n"
          "Private: https://t.me/c/123456/101 (pehle /login)\n"
          "Range: https://t.me/ChannelName/101-110")
 PAGES = [
-    "Saving:\nLink ya range bhejo\n/batch <link> <count> - bhi chalta hai\n/stop - batch roko\n"
-    "/login - private channel ke liye\n/session, /logout, /cancel",
+    "Saving:\nPost ka link ya range bhejo\n/stop - batch ya chalu step roko\n"
+    "/login - private channel ke liye\n/session - session string add karo\n/logout",
     "Caption:\n/caption_above - upar/neeche\n/set_replace OLD | NEW\n/remove_replace OLD\n"
     "/set_delete TEXT\n/remove_delete TEXT\n/set_footer TEXT\n/remove_footer",
-    "Files:\n/set_chat CHAT_ID, /remove_chat\n/rename - file name tag\n/setthumb, /rmthumb\n"
-    "/settings - menu\n/reset\n/setbot, /rembot (premium)",
-    "Account:\n/premium\n/plan\n/pay\n/transfer <user_id>\n/terms",
+    "Files:\n/set_chat CHAT_ID\n/remove_chat\n/rename - file name tag\n/setthumb\n/rmthumb\n"
+    "/reset - sab settings hatao\n/setbot, /rembot (premium)",
+    "Account:\n/premium - mera plan aur prices\n/pay\n/transfer <user_id>\n/terms",
 ]
 COMMANDS = [
-    ("start", "Start"), ("help", "Commands"), ("batch", "Bulk save"), ("stop", "Stop batch"),
+    ("start", "Start"), ("help", "Commands"), ("stop", "Stop batch or current step"),
     ("login", "Login"), ("logout", "Logout"), ("session", "Add session string"),
-    ("settings", "Settings menu"), ("set_chat", "Set target chat"), ("remove_chat", "Use private chat"),
+    ("set_chat", "Set target chat"), ("remove_chat", "Use private chat"),
     ("caption_above", "Caption above/below"), ("set_replace", "Replace text"),
     ("remove_replace", "Remove a replace rule"), ("set_delete", "Delete text"),
     ("remove_delete", "Remove a delete rule"), ("set_footer", "Set footer"),
     ("remove_footer", "Remove footer"), ("rename", "File name tag"), ("setthumb", "Set thumbnail"),
     ("rmthumb", "Remove thumbnail"), ("reset", "Reset settings"), ("setbot", "Add your bot"),
-    ("rembot", "Remove your bot"), ("premium", "My plan"), ("plan", "Premium plans"),
-    ("pay", "Buy premium"), ("transfer", "Transfer premium"), ("terms", "Terms"),
-    ("cancel", "Cancel")]
+    ("rembot", "Remove your bot"), ("premium", "My plan and prices"), ("pay", "Buy premium"),
+    ("transfer", "Transfer premium"), ("terms", "Terms")]
 
 def help_markup(page):
     nav = []
@@ -246,16 +245,13 @@ async def admin_action(action, args):
         return "Command menu refresh ho gaya."
     return "Use: /admin add | rem | reset_limit | stats | menu"
 
-# /add, /rem, /reset_limit, /stats also work directly; only /admin shows in the menu
-@bot.on_message(filters.command(["admin", "add", "rem", "reset_limit", "stats"]) & private)
+@bot.on_message(filters.command("admin") & private)
 async def admin_cmd(_, m):
     uid = m.from_user.id
     if uid not in OWNER_ID:
         return
     await reset_flow(uid)
-    name, args = m.command[0].lower(), m.command[1:]
-    if name != "admin":
-        return await m.reply_text(await admin_action(name, args))
+    args = m.command[1:]
     if args:
         return await m.reply_text(await admin_action(args[0].lower(), args[1:]))
     rows = [[("Add Premium", "add"), ("Remove Premium", "rem")],
@@ -272,7 +268,7 @@ async def admin_click(_, q):
     await reset_flow(uid)
     if action in ADMIN_PROMPTS:
         states[uid] = ("admin", action)
-        await q.message.reply_text(ADMIN_PROMPTS[action] + "\n/cancel se rok sakte ho.")
+        await q.message.reply_text(ADMIN_PROMPTS[action] + "\n/stop se rok sakte ho.")
     else:
         await q.message.reply_text(await admin_action(action, []))
     await q.answer()
@@ -283,7 +279,7 @@ async def login_cmd(_, m):
     if not await joined(m):
         return
     await login.start(m.from_user.id)
-    await m.reply_text("Phone number bhejo (+91...). /cancel se rok sakte ho.")
+    await m.reply_text("Phone number bhejo (+91...). /stop se rok sakte ho.")
 
 @bot.on_message(filters.command("session") & private)
 async def session_cmd(_, m):
@@ -309,7 +305,7 @@ async def logout_cmd(_, m):
 async def setbot_cmd(_, m):
     uid, args = m.from_user.id, m.command[1:]
     if not await db.is_premium(uid):
-        return await m.reply_text("Custom bot sirf premium ke liye hai. /plan dekho.")
+        return await m.reply_text("Custom bot sirf premium ke liye hai. /premium dekho.")
     if len(args) != 1:
         return await m.reply_text("Use: /setbot <bot_token>")
     try:
@@ -329,34 +325,13 @@ async def rembot_cmd(_, m):
 
 @bot.on_message(filters.command("stop") & private)
 async def stop_cmd(_, m):
-    task = tasks.get(m.from_user.id)
+    uid = m.from_user.id
+    busy = uid in states or uid in login.pending
+    await reset_flow(uid)
+    task = tasks.get(uid)
     if task:
         task.cancel()
-    await m.reply_text("Batch rok raha hoon." if task else "Koi batch nahi chal raha.")
-
-@bot.on_message(filters.command("cancel") & private)
-async def cancel_cmd(_, m):
-    uid = m.from_user.id
-    await reset_flow(uid)
-    if uid in tasks:
-        tasks[uid].cancel()
-    await m.reply_text("Cancelled.")
-
-@bot.on_message(filters.command("batch") & private)
-async def batch_cmd(_, m):
-    parts = m.command[1:]
-    await reset_flow(m.from_user.id)
-    if not await joined(m):
-        return
-    link = parse_link(parts[0]) if parts else None
-    if link and len(parts) == 2 and parts[1].isdigit() and int(parts[1]) > 0:
-        chat, first, _last, needs_login = link
-        link = (chat, first, first + int(parts[1]) - 1, needs_login)
-    elif len(parts) != 1:
-        link = None
-    if not link:
-        return await m.reply_text(USAGE)
-    await start_batch(m, link)
+    await m.reply_text("Rok diya." if task or busy else "Kuch chal nahi raha.")
 
 @bot.on_message((filters.text | filters.photo) & private & ~filters.regex(r"^/"))
 async def any_message(_, m):

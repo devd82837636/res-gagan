@@ -33,11 +33,6 @@ async def grant(uid, days):
         pass
     return until
 
-@bot.on_message(filters.command("plan") & private)
-async def plan_cmd(_, m):
-    rows = [[Button("Contact Admin", url=ADMIN_CONTACT)]] if ADMIN_CONTACT else []
-    await m.reply_text(plan_text(), reply_markup=Markup(rows) if rows else None)
-
 @bot.on_message(filters.command("terms") & private)
 async def terms_cmd(_, m):
     await m.reply_text(
@@ -65,7 +60,7 @@ async def pay_click(_, q):
         states[uid] = ("utr", key)
         await q.message.reply_text(
             f"Rs {inr} is UPI ID par bhejo: `{UPI_ID}`\n"
-            "Payment ke baad 12 digit UTR number yahan bhejo. /cancel se rok sakte ho.")
+            "Payment ke baad 12 digit UTR number yahan bhejo. /stop se rok sakte ho.")
         return await q.answer()
     try:
         from pyrogram.types import LabeledPrice
@@ -170,7 +165,7 @@ async def transfer_cmd(_, m):
     except Exception:
         pass
 
-@bot.on_message(filters.command(["premium", "status"]) & private)
+@bot.on_message(filters.command("premium") & private)
 async def status_cmd(_, m):
     uid = m.from_user.id
     doc = await db.get_user(uid)
@@ -182,7 +177,8 @@ async def status_cmd(_, m):
         plan = f"Premium\nBache din: {days}\nValid till: {ist(until)}"
     else:
         left = max(FREE_DAILY_LIMIT - await db.used_today(uid), 0)
-        plan = f"Free\nAaj bacha quota: {left}/{FREE_DAILY_LIMIT}\nUpgrade: /plan"
+        plan = f"Free\nAaj bacha quota: {left}/{FREE_DAILY_LIMIT}\nUpgrade: /pay"
     await m.reply_text(f"ID: `{uid}`\nPlan: {plan}\n"
                        f"Login: {'Haan' if doc.get('session') else 'Nahi'}\n"
-                       f"Custom bot: {'Haan' if doc.get('bot_token') else 'Nahi'}")
+                       f"Custom bot: {'Haan' if doc.get('bot_token') else 'Nahi'}\n\n{plan_text()}",
+                       reply_markup=Markup([[Button("Contact Admin", url=ADMIN_CONTACT)]]) if ADMIN_CONTACT else None)
