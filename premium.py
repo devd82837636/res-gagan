@@ -142,25 +142,17 @@ async def stars_paid(_, m):
     except Exception as e:
         await notify_owners(f"PAID but premium failed!\nUser {uid}\nTxn {charge}\n{e}")
 
-@bot.on_message(filters.command("add") & private)
-async def add_cmd(_, m):
-    if m.from_user.id not in OWNER_ID:
-        return
-    args = m.command[1:]
-    if len(args) != 2 or not all(a.isdigit() for a in args):
-        return await m.reply_text("Use: /add <user_id> <days>")
+async def admin_add(args):
+    if len(args) != 2 or not all(x.isdigit() for x in args):
+        return "Format: <user_id> <days>"
     until = await grant(int(args[0]), int(args[1]))
-    await m.reply_text(f"Added. Valid till {ist(until)}")
+    return f"Added. Valid till {ist(until)}"
 
-@bot.on_message(filters.command("rem") & private)
-async def rem_cmd(_, m):
-    if m.from_user.id not in OWNER_ID:
-        return
-    args = m.command[1:]
+async def admin_rem(args):
     if len(args) != 1 or not args[0].isdigit():
-        return await m.reply_text("Use: /rem <user_id>")
+        return "Format: <user_id>"
     await db.unset_fields(int(args[0]), "premium_until")
-    await m.reply_text("Premium hata diya.")
+    return "Premium hata diya."
 
 @bot.on_message(filters.command("transfer") & private)
 async def transfer_cmd(_, m):

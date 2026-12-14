@@ -30,21 +30,48 @@ async def settings_menu(_, m):
 @bot.on_callback_query(filters.regex(r"^set:"))
 async def settings_click(_, q):
     uid, key = q.from_user.id, q.data.split(":", 1)[1]
-    if key == "reset":
-        await unset_fields(uid, "chat_id", "rename", "caption", "replace", "remove", "thumb")
-        await q.message.reply_text("Sab settings reset ho gayi.")
-    elif key == "rmthumb":
-        await unset_fields(uid, "thumb")
-        await q.message.reply_text("Thumbnail hata diya.")
+    if key in ("reset", "rmthumb"):
+        await q.message.reply_text(await clear(uid, key))
     elif key in PROMPTS:
-        await login.abort(uid)
-        states[uid] = ("set", key)
-        await q.message.reply_text(PROMPTS[key] + "\n/cancel se rok sakte ho.")
+        await q.message.reply_text(await ask(uid, key))
     await q.answer()
 
-async def save_setting(m, key):
-    """Handle the reply to a settings prompt. Returns the answer text."""
-    uid, text = m.from_user.id, (m.text or "").strip()
+COMMAND_KEYS = {"setchat": "chat_id", "rename": "rename", "caption": "caption",
+                "replace": "replace", "remove": "remove", "setthumb": "thumb"}
+
+async def ask(uid, key):
+    await login.abort(uid)
+    states[uid] = ("set", key)
+    return PROMPTS[key] + "\n/cancel se rok sakte ho."
+
+async def clear(uid, key):
+    states.pop(uid, None)
+    if key == "reset":
+        await unset_fields(uid, "chat_id", "rename", "caption", "replace", "remove", "thumb")
+        return "Sab settings reset ho gayi."
+    await unset_fields(uid, "thumb")
+    return "Thumbnail hata diya."
+
+@bot.on_message(filters.command(list(COMMAND_KEYS)) & private)
+async def setting_cmd(_, m):
+    """/rename @tag saves at once; /rename alone asks for the value."""
+    uid = m.from_user.id
+    key = COMMAND_KEYS[m.command[0].lower()]
+    parts = (m.text or "").split(maxsplit=1)
+    value = parts[1].strip() if len(parts) == 2 else ""
+    if value or (key == "thumb" and m.photo):
+        states.pop(uid, None)
+        return await m.reply_text(await save_setting(m, key, value))
+    await m.reply_text(await ask(uid, key))
+
+@bot.on_message(filters.command(["rmthumb", "reset"]) & private)
+async def clear_cmd(_, m):
+    await m.reply_text(await clear(m.from_user.id, m.command[0].lower()))
+
+async def save_setting(m, key, value=None):
+    """Save one setting. Returns the answer text."""
+    uid = m.from_user.id
+    text = (m.text or "").strip() if value is None else value
     if key == "thumb":
         if not m.photo:
             return "Photo bhejo."

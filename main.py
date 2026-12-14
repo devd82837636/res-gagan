@@ -2,7 +2,7 @@ import asyncio
 
 from aiohttp import web
 from pyrogram import filters, idle
-from pyrogram.types import BotCommand
+from pyrogram.types import BotCommand, BotCommandScopeChat
 
 import login
 import premium
@@ -19,15 +19,22 @@ slots = asyncio.Semaphore(2)  # protects the 512 MB free instance
 PAGES = [
     "Saving:\nPost ka link bhejo - single save\n/batch <link> <count> - kai posts\n"
     "/login - private channel ke liye\n/session - session string add karo\n/logout\n/cancel",
-    "Customize:\n/settings - chat ID, rename, caption, words, thumbnail\n"
+    "Customize:\n/settings - menu\n/setchat - file kahan bhejni hai\n/rename - file name tag\n"
+    "/caption - custom caption\n/replace - words badlo\n/remove - words hatao\n"
+    "/setthumb, /rmthumb - thumbnail\n/reset - sab settings hatao\n"
     "/setbot <token>, /rembot - apna bot (premium)",
     "Account:\n/status\n/plan\n/pay\n/transfer <user_id>\n/terms",
 ]
-COMMANDS = [("start", "Start"), ("help", "Help"), ("batch", "Bulk save"), ("settings", "Settings"),
+COMMANDS = [("start", "Start"), ("help", "Help"), ("batch", "Bulk save"),
             ("login", "Login"), ("logout", "Logout"), ("session", "Add session string"),
-            ("setbot", "Add your bot (premium)"), ("rembot", "Remove your bot"),
-            ("status", "My account"), ("plan", "Premium plans"), ("pay", "Buy premium"),
-            ("transfer", "Transfer premium"), ("terms", "Terms"), ("cancel", "Cancel")]
+            ("settings", "Settings menu"), ("setchat", "Set destination chat"),
+            ("rename", "File name tag"), ("caption", "Custom caption"),
+            ("replace", "Replace words"), ("remove", "Remove words"),
+            ("setthumb", "Set thumbnail"), ("rmthumb", "Remove thumbnail"),
+            ("reset", "Reset settings"), ("setbot", "Add your bot (premium)"),
+            ("rembot", "Remove your bot"), ("status", "My account"), ("plan", "Premium plans"),
+            ("pay", "Buy premium"), ("transfer", "Transfer premium"), ("terms", "Terms"),
+            ("cancel", "Cancel")]
 
 def help_markup(page):
     nav = []
@@ -126,11 +133,43 @@ async def help_click(_, q):
         await q.message.edit_text(PAGES[page], reply_markup=help_markup(page))
     await q.answer()
 
-@bot.on_message(filters.command("set") & private)
-async def set_commands(_, m):
-    if m.from_user.id in OWNER_ID:
+ADMIN_PROMPTS = {"add": "Bhejo: <user_id> <days>", "rem": "Bhejo: <user_id>"}
+
+async def admin_action(action, args):
+    if action == "add":
+        return await premium.admin_add(args)
+    if action == "rem":
+        return await premium.admin_rem(args)
+    if action == "menu":
         await register_commands()
-        await m.reply_text("Command menu set ho gaya.")
+        return "Command menu refresh ho gaya."
+    return "Use: /admin add <id> <days> | /admin rem <id> | /admin menu"
+
+@bot.on_message(filters.command("admin") & private)
+async def admin_cmd(_, m):
+    uid = m.from_user.id
+    if uid not in OWNER_ID:
+        return
+    await reset_flow(uid)
+    args = m.command[1:]
+    if args:
+        return await m.reply_text(await admin_action(args[0].lower(), args[1:]))
+    await m.reply_text("Admin panel:", reply_markup=Markup([
+        [Button("Add Premium", callback_data="adm:add"), Button("Remove Premium", callback_data="adm:rem")],
+        [Button("Refresh Menu", callback_data="adm:menu")]]))
+
+@bot.on_callback_query(filters.regex(r"^adm:"))
+async def admin_click(_, q):
+    uid, action = q.from_user.id, q.data.split(":")[1]
+    if uid not in OWNER_ID:
+        return await q.answer("Sirf owner ke liye.", show_alert=True)
+    await reset_flow(uid)
+    if action in ADMIN_PROMPTS:
+        states[uid] = ("admin", action)
+        await q.message.reply_text(ADMIN_PROMPTS[action] + "\n/cancel se rok sakte ho.")
+    else:
+        await q.message.reply_text(await admin_action(action, []))
+    await q.answer()
 
 @bot.on_message(filters.command("login") & private)
 async def login_cmd(_, m):
@@ -231,7 +270,10 @@ async def any_message(_, m):
                 return await m.reply_text("Session add ho gaya.")
             except Exception as e:
                 return await m.reply_text(f"Session kaam nahi kiya: {e}")
-        if kind == "utr":
+        if kind == "admin":
+            states.pop(uid)
+            reply = await admin_action(extra, text.split()) if uid in OWNER_ID else "Not allowed."
+        elif kind == "utr":
             reply = await premium.submit_utr(m, extra)
             if not reply.startswith("UTR 12"):
                 states.pop(uid, None)
@@ -251,7 +293,14 @@ async def any_message(_, m):
         await m.reply_text("Ek task chal raha hai. /cancel karo.")
 
 async def register_commands():
-    await bot.set_bot_commands([BotCommand(c, d) for c, d in COMMANDS])
+    commands = [BotCommand(c, d) for c, d in COMMANDS]
+    await bot.set_bot_commands(commands)
+    for owner in OWNER_ID:  # only owners see /admin in the menu
+        try:
+            await bot.set_bot_commands(commands + [BotCommand("admin", "Admin panel")],
+                                       scope=BotCommandScopeChat(owner))
+        except Exception as e:
+            print(f"Admin menu failed for {owner}: {e}")
 
 async def health(_):
     return web.Response(text="OK")
