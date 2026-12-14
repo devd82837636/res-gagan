@@ -16,7 +16,7 @@ def _int(name, default):
 API_ID = int(_need("API_ID"))
 API_HASH = _need("API_HASH")
 BOT_TOKEN = _need("BOT_TOKEN")
-MONGO_DB = _need("MONGO_DB")
+MONGO_DB = os.getenv("MONGO_URI", "").strip() or _need("MONGO_DB")
 MASTER_KEY = _need("MASTER_KEY")
 OWNER_ID = [int(x) for x in _need("OWNER_ID").split()]
 DB_NAME = os.getenv("DB_NAME", "saver_bot")
@@ -28,8 +28,13 @@ JOIN_LINK = os.getenv("JOIN_LINK", "").strip()
 ADMIN_CONTACT = os.getenv("ADMIN_CONTACT", "").strip()
 WELCOME_PHOTO = os.getenv("WELCOME_PHOTO", "").strip()
 
-FREE_BATCH_LIMIT = _int("FREE_BATCH_LIMIT", 5)
-PREMIUM_BATCH_LIMIT = _int("PREMIUM_BATCH_LIMIT", 500)
+FREE_DAILY_LIMIT = _int("FREE_DAILY_LIMIT", 20)
+FREE_BATCH_LIMIT = _int("FREE_BATCH_LIMIT", 10)
+PREMIUM_BATCH_LIMIT = _int("PREMIUM_BATCH_LIMIT", 3000)
+DELAY = _int("DELAY", 6)
+MAX_CONCURRENT = max(_int("MAX_CONCURRENT", 2), 1)
+LOG_CHANNEL = _int("LOG_CHANNEL", 0)
+YOUTUBE_LINK = os.getenv("YOUTUBE_LINK", "").strip()
 FREE_TAG = os.getenv("FREE_TAG", "").strip()  # forced rename tag for free users
 UPI_ID = os.getenv("UPI_ID", "").strip()
 

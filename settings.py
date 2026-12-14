@@ -9,35 +9,21 @@ from db import get_user, set_fields, unset_fields, is_premium
 from saver import ffmpeg_jpg
 
 PROMPTS = {
-    "chat_id": "Chat ID bhejo (-100...). Topic ke liye -100.../TOPIC_ID. Bot aur aap dono wahan admin hone chahiye.",
+    "set_chat": "Chat ID bhejo (-100...). Topic ke liye -100.../TOPIC_ID. Bot aur aap dono wahan admin hone chahiye.",
     "rename": "File name me lagane wala tag bhejo.",
-    "caption": "Custom caption bhejo.",
-    "replace": "Aise bhejo: 'purana' 'naya'",
-    "remove": "Hatane wale words space se alag karke bhejo.",
-    "thumb": "Thumbnail wali photo bhejo.",
+    "set_footer": "Footer text bhejo.",
+    "set_replace": "Aise bhejo: OLD | NEW",
+    "set_delete": "Caption se hatane wala text bhejo.",
+    "setthumb": "Thumbnail wali photo bhejo.",
 }
+REMOVERS = ["remove_chat", "remove_footer", "rmthumb", "reset"]
 
-@bot.on_message(filters.command("settings") & private)
-async def settings_menu(_, m):
-    states.pop(m.from_user.id, None)
-    rows = [[("Set Chat ID", "chat_id"), ("Rename Tag", "rename")],
-            [("Caption", "caption"), ("Replace Words", "replace")],
-            [("Remove Words", "remove"), ("Set Thumbnail", "thumb")],
-            [("Remove Thumbnail", "rmthumb"), ("Reset All", "reset")]]
-    await m.reply_text("Settings chuno:", reply_markup=Markup(
-        [[Button(t, callback_data=f"set:{k}") for t, k in row] for row in rows]))
-
-@bot.on_callback_query(filters.regex(r"^set:"))
-async def settings_click(_, q):
-    uid, key = q.from_user.id, q.data.split(":", 1)[1]
-    if key in ("reset", "rmthumb"):
-        await q.message.reply_text(await clear(uid, key))
-    elif key in PROMPTS:
-        await q.message.reply_text(await ask(uid, key))
-    await q.answer()
-
-COMMAND_KEYS = {"setchat": "chat_id", "rename": "rename", "caption": "caption",
-                "replace": "replace", "remove": "remove", "setthumb": "thumb"}
+def rules_list(doc, key):
+    if key == "replace":
+        rows = [f"{old} -> {new}" for old, new in doc["replace"]]
+    else:
+        rows = doc["delete_words"]
+    return "\n".join(rows) or "Koi rule nahi."
 
 async def ask(uid, key):
     await login.abort(uid)
@@ -47,32 +33,83 @@ async def ask(uid, key):
 async def clear(uid, key):
     states.pop(uid, None)
     if key == "reset":
-        await unset_fields(uid, "chat_id", "rename", "caption", "replace", "remove", "thumb")
+        await unset_fields(uid, "target_chat", "rename", "footer", "replace",
+                           "delete_words", "thumb", "caption_above")
         return "Sab settings reset ho gayi."
-    await unset_fields(uid, "thumb")
-    return "Thumbnail hata diya."
+    field, reply = {"remove_chat": ("target_chat", "Ab files private chat me aayengi."),
+                    "remove_footer": ("footer", "Footer hata diya."),
+                    "rmthumb": ("thumb", "Thumbnail hata diya.")}[key]
+    await unset_fields(uid, field)
+    return reply
 
-@bot.on_message(filters.command(list(COMMAND_KEYS)) & private)
+async def toggle_above(uid):
+    value = not (await get_user(uid))["caption_above"]
+    await set_fields(uid, caption_above=value)
+    return f"Caption ab media ke {'upar' if value else 'neeche'} aayega."
+
+def argument(m):
+    parts = (m.text or m.caption or "").split(maxsplit=1)
+    return parts[1].strip() if len(parts) == 2 else ""
+
+@bot.on_message(filters.command(list(PROMPTS)) & private)
 async def setting_cmd(_, m):
-    """/rename @tag saves at once; /rename alone asks for the value."""
-    uid = m.from_user.id
-    key = COMMAND_KEYS[m.command[0].lower()]
-    parts = (m.text or "").split(maxsplit=1)
-    value = parts[1].strip() if len(parts) == 2 else ""
-    if value or (key == "thumb" and m.photo):
+    """With an argument it saves at once, without one it asks."""
+    uid, key = m.from_user.id, m.command[0].lower()
+    value = argument(m)
+    if value or (key == "setthumb" and m.photo):
         states.pop(uid, None)
         return await m.reply_text(await save_setting(m, key, value))
     await m.reply_text(await ask(uid, key))
 
-@bot.on_message(filters.command(["rmthumb", "reset"]) & private)
+@bot.on_message(filters.command(REMOVERS) & private)
 async def clear_cmd(_, m):
     await m.reply_text(await clear(m.from_user.id, m.command[0].lower()))
+
+@bot.on_message(filters.command("caption_above") & private)
+async def above_cmd(_, m):
+    await m.reply_text(await toggle_above(m.from_user.id))
+
+@bot.on_message(filters.command(["remove_replace", "remove_delete"]) & private)
+async def remove_rule_cmd(_, m):
+    uid, value = m.from_user.id, argument(m)
+    key = "replace" if m.command[0].lower() == "remove_replace" else "delete_words"
+    doc = await get_user(uid)
+    if not value:
+        return await m.reply_text(f"Current rules:\n{rules_list(doc, key)}\n\nHatane ke liye: /{m.command[0]} TEXT")
+    left = [r for r in doc[key] if (r[0] if key == "replace" else r) != value]
+    if len(left) == len(doc[key]):
+        return await m.reply_text("Ye rule nahi mila.")
+    await set_fields(uid, **{key: left})
+    await m.reply_text("Rule hata diya.")
+
+@bot.on_message(filters.command("settings") & private)
+async def settings_menu(_, m):
+    states.pop(m.from_user.id, None)
+    rows = [[("Set Chat", "set_chat"), ("Remove Chat", "remove_chat")],
+            [("Rename Tag", "rename"), ("Caption Upar/Neeche", "caption_above")],
+            [("Add Replace", "set_replace"), ("Add Delete", "set_delete")],
+            [("Set Footer", "set_footer"), ("Remove Footer", "remove_footer")],
+            [("Set Thumbnail", "setthumb"), ("Remove Thumbnail", "rmthumb")],
+            [("Reset All", "reset")]]
+    await m.reply_text("Settings chuno:", reply_markup=Markup(
+        [[Button(t, callback_data=f"set:{k}") for t, k in row] for row in rows]))
+
+@bot.on_callback_query(filters.regex(r"^set:"))
+async def settings_click(_, q):
+    uid, key = q.from_user.id, q.data.split(":", 1)[1]
+    if key == "caption_above":
+        await q.message.reply_text(await toggle_above(uid))
+    elif key in REMOVERS:
+        await q.message.reply_text(await clear(uid, key))
+    elif key in PROMPTS:
+        await q.message.reply_text(await ask(uid, key))
+    await q.answer()
 
 async def save_setting(m, key, value=None):
     """Save one setting. Returns the answer text."""
     uid = m.from_user.id
     text = (m.text or "").strip() if value is None else value
-    if key == "thumb":
+    if key == "setthumb":
         if not m.photo:
             return "Photo bhejo."
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,7 +122,7 @@ async def save_setting(m, key, value=None):
         return "Thumbnail save ho gaya."
     if not text:
         return "Text bhejo."
-    if key == "chat_id":
+    if key == "set_chat":
         chat, _, topic = text.partition("/")
         if not chat.lstrip("-").isdigit() or (topic and not topic.isdigit()):
             return "Galat ID."
@@ -95,19 +132,23 @@ async def save_setting(m, key, value=None):
         try:
             if not await can_manage(sender, int(chat), uid):
                 return "Aap us chat ke admin nahi ho."
+            where = {"reply_to_message_id": int(topic)} if topic else {}
+            await sender.send_message(int(chat), "Test: files ab yahan aayengi.", **where)
         except Exception as e:
-            return f"Chat check fail (bot ko admin banao): {e}"
-        await set_fields(uid, chat_id=text)
-    elif key == "replace":
-        parts = text.split("'")
-        if len(parts) != 5 or not parts[1]:
-            return "Format galat hai. Aise: 'purana' 'naya'"
-        doc = await get_user(uid)
-        pairs = [p for p in doc.get("replace", []) if p[0] != parts[1]]
-        await set_fields(uid, replace=pairs + [[parts[1], parts[3]]])
-    elif key == "remove":
-        doc = await get_user(uid)
-        await set_fields(uid, remove=sorted(set(doc.get("remove", []) + text.split())))
+            return f"Chat access fail (bot ko admin banao): {e}"
+        await set_fields(uid, target_chat=text)
+    elif key == "set_replace":
+        old, sep, new = text.partition("|")
+        old, new = old.strip(), new.strip()
+        if not sep or not old:
+            return "Format: OLD | NEW"
+        pairs = [p for p in (await get_user(uid))["replace"] if p[0] != old]
+        await set_fields(uid, replace=(pairs + [[old, new]])[-30:])
+    elif key == "set_delete":
+        words = [w for w in (await get_user(uid))["delete_words"] if w != text]
+        await set_fields(uid, delete_words=(words + [text])[-30:])
+    elif key == "set_footer":
+        await set_fields(uid, footer=text[:500])
     else:
-        await set_fields(uid, **{key: text[:60 if key == "rename" else 800]})
+        await set_fields(uid, rename=text[:60])
     return "Save ho gaya."

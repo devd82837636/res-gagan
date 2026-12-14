@@ -1,9 +1,12 @@
 import asyncio
+import html
+import inspect
 import os
 import re
 import tempfile
 import time
 
+from pyrogram.enums import ParseMode
 from pyrogram.errors import FloodWait
 
 MAX_SIZE = 2000 * 1024 * 1024  # bot upload limit
@@ -17,11 +20,42 @@ def safe_name(name):
     return stem[:80] + ext[:10]
 
 def apply_rules(text, prefs):
+    """Delete words first, then replace, then clean trailing spaces."""
+    for word in prefs.get("delete_words", []):
+        text = text.replace(word, "")
     for old, new in prefs.get("replace", []):
         text = text.replace(old, new)
-    for word in prefs.get("remove", []):
-        text = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", "", text)
-    return text.strip()
+    return re.sub(r"[ \t]+(?=\n|$)", "", text).strip()
+
+def apply_rules_html(text, prefs):
+    """Run the rules on visible text only, so HTML tags stay intact."""
+    parts = re.split(r"(<[^<>]+>)", text)
+    for i in range(0, len(parts), 2):
+        plain = html.unescape(parts[i])
+        for word in prefs.get("delete_words", []):
+            plain = plain.replace(word, "")
+        for old, new in prefs.get("replace", []):
+            plain = plain.replace(old, new)
+        parts[i] = html.escape(plain, quote=False)
+    return re.sub(r"[ \t]+(?=\n|$)", "", "".join(parts)).strip()
+
+def cut_html(text, limit=1024):
+    """Trim to `limit` visible UTF-16 units and close any open tags."""
+    out, opened, used = [], [], 0
+    for token in re.findall(r"<[^<>]+>|&#?\w+;|.", text, re.S):
+        if len(token) > 1 and token.startswith("<"):
+            tag = re.match(r"</?([\w-]+)", token)
+            if tag and token.startswith("</"):
+                if opened and opened[-1] == tag[1]:
+                    opened.pop()
+            elif tag:
+                opened.append(tag[1])
+        else:
+            used += len(html.unescape(token).encode("utf-16-le")) // 2
+            if used > limit:
+                break
+        out.append(token)
+    return "".join(out) + "".join(f"</{t}>" for t in reversed(opened))
 
 def new_name(name, prefs):
     stem, ext = os.path.splitext(name)
@@ -31,14 +65,18 @@ def new_name(name, prefs):
     return safe_name(stem + ext) or name
 
 def build_caption(msg, prefs):
-    original = str(getattr(msg.caption, "markdown", msg.caption) or "")
-    custom = prefs.get("caption", "")
-    changed = apply_rules(original, prefs) if original else ""
-    if not custom and changed == original.strip():
-        return ({"caption": msg.caption, "caption_entities": msg.caption_entities}
-                if msg.caption else {})
-    text = "\n\n".join(t for t in (changed, custom) if t)
-    return {"caption": text[:1024]}
+    original = str(getattr(msg.caption, "html", msg.caption) or "")
+    text = apply_rules_html(original, prefs) if original else ""
+    text = "\n\n".join(t for t in (text, prefs.get("footer", "")) if t)
+    return {"caption": cut_html(text), "parse_mode": ParseMode.HTML} if text else {}
+
+def above_kwarg(send):
+    """The parameter name differs between pyrogram forks and versions."""
+    params = inspect.signature(send).parameters
+    for name in ("show_caption_above_media", "invert_media"):
+        if name in params:
+            return {name: True}
+    return {}
 
 async def retry(func, *args, **kwargs):
     while True:
@@ -63,7 +101,8 @@ async def fetch(bot, user, chat, msg_id, private):
             return msg, bot
     if user:
         msg = await _try_get(user, chat, msg_id)
-        if not msg and private:
+        if not msg and private and not getattr(user, "_scanned", False):
+            user._scanned = True
             async for _ in user.get_dialogs():  # fill the peer cache
                 pass
             msg = await _try_get(user, chat, msg_id)
@@ -121,6 +160,8 @@ async def deliver(sender, source, msg, dest, status, prefs, reply_to=None):
     media = getattr(msg, kind)
     caption = {} if kind in ("sticker", "video_note") else build_caption(msg, prefs)
     send = getattr(sender, f"send_{kind}")
+    if caption and prefs.get("caption_above") and kind in ("photo", "video", "animation"):
+        caption.update(above_kwarg(send))
 
     original = safe_name(getattr(media, "file_name", None))
     name = original or f"file_{msg.id}{EXT.get(kind, '')}"

@@ -4,7 +4,8 @@ from pyrogram import filters
 
 import db
 import login
-from config import OWNER_ID, PLANS, UPI_ID, ADMIN_CONTACT
+from config import (ADMIN_CONTACT, FREE_BATCH_LIMIT, FREE_DAILY_LIMIT, OWNER_ID, PLANS,
+                    PREMIUM_BATCH_LIMIT, UPI_ID)
 from core import Button, Markup, bot, private, states
 
 def ist(ts):
@@ -14,7 +15,8 @@ def plan_text():
     lines = [f"{label}: {stars} Stars" + (f" ya Rs {inr} (UPI)" if UPI_ID else "")
              for label, _, stars, inr in PLANS.values()]
     return ("Premium plans:\n" + "\n".join(lines) +
-            "\n\nPremium me: badi batch limit, apna custom bot, apna rename tag.\nKharidne ke liye /pay")
+            f"\n\nPremium: unlimited daily posts, {PREMIUM_BATCH_LIMIT} tak batch, custom bot.\n"
+            f"Free: {FREE_DAILY_LIMIT} posts/day, batch {FREE_BATCH_LIMIT}.\nKharidne ke liye /pay")
 
 async def notify_owners(text, **kw):
     for owner in OWNER_ID:
@@ -168,12 +170,19 @@ async def transfer_cmd(_, m):
     except Exception:
         pass
 
-@bot.on_message(filters.command("status") & private)
+@bot.on_message(filters.command(["premium", "status"]) & private)
 async def status_cmd(_, m):
     uid = m.from_user.id
     doc = await db.get_user(uid)
-    until = db.premium_until(doc)
-    plan = "Owner" if uid in OWNER_ID else (f"Premium till {ist(until)}" if until > time.time() else "Free")
+    until = doc["premium_until"]
+    if uid in OWNER_ID:
+        plan = "Owner (unlimited)"
+    elif until > time.time():
+        days = int((until - time.time()) // 86400) + 1
+        plan = f"Premium\nBache din: {days}\nValid till: {ist(until)}"
+    else:
+        left = max(FREE_DAILY_LIMIT - await db.used_today(uid), 0)
+        plan = f"Free\nAaj bacha quota: {left}/{FREE_DAILY_LIMIT}\nUpgrade: /plan"
     await m.reply_text(f"ID: `{uid}`\nPlan: {plan}\n"
                        f"Login: {'Haan' if doc.get('session') else 'Nahi'}\n"
                        f"Custom bot: {'Haan' if doc.get('bot_token') else 'Nahi'}")

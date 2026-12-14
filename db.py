@@ -13,8 +13,48 @@ users = _db["users"]
 payments = _db["payments"]
 _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(MASTER_KEY.encode()).digest()))
 
+DEFAULTS = {"name": "", "joined": 0, "target_chat": "", "caption_above": False, "replace": [],
+            "delete_words": [], "footer": "", "premium_until": 0, "used_today": 0, "last_reset": ""}
+RENAMED = {"chat_id": "target_chat", "remove": "delete_words", "caption": "footer"}
+
 async def get_user(uid):
-    return await users.find_one({"user_id": uid}) or {}
+    doc = await users.find_one({"user_id": uid}) or {}
+    old = [k for k in RENAMED if k in doc]
+    if old:  # move settings saved by the previous version
+        moved = {RENAMED[k]: doc.pop(k) for k in old}
+        await set_fields(uid, **moved)
+        await unset_fields(uid, *old)
+        doc.update(moved)
+    return {**DEFAULTS, **doc}
+
+async def register(uid, name):
+    await users.update_one({"user_id": uid}, {"$set": {"name": name}}, upsert=True)
+    await users.update_one({"user_id": uid, "joined": {"$exists": False}},
+                           {"$set": {"joined": time.time()}})
+
+def today():
+    return time.strftime("%Y-%m-%d", time.gmtime())  # UTC
+
+async def used_today(uid):
+    doc = await get_user(uid)
+    return doc["used_today"] if doc["last_reset"] == today() else 0
+
+async def take_quota(uid, limit):
+    """Atomically reserve one post of today's free quota."""
+    await users.update_one({"user_id": uid}, {"$set": {"user_id": uid}}, upsert=True)
+    await users.update_one({"user_id": uid, "last_reset": {"$ne": today()}},
+                           {"$set": {"last_reset": today(), "used_today": 0}})
+    return bool(await users.find_one_and_update(
+        {"user_id": uid, "used_today": {"$lt": limit}}, {"$inc": {"used_today": 1}}))
+
+async def refund_quota(uid):
+    await users.update_one({"user_id": uid, "used_today": {"$gt": 0}}, {"$inc": {"used_today": -1}})
+
+async def reset_quota(uid):
+    await set_fields(uid, used_today=0)
+
+async def total_users():
+    return await users.count_documents({})
 
 async def set_fields(uid, **fields):
     await users.update_one({"user_id": uid}, {"$set": fields}, upsert=True)
