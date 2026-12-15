@@ -130,7 +130,7 @@ async def submit_screenshot(m, key):
     label, days, _s, inr = PLANS[key]
     utr = re.search(r"(?<!\d)\d{12}(?!\d)", m.caption or "")
     ref = utr[0] if utr else "s" + m.photo.file_unique_id
-    if not await db.new_payment(f"upi:{ref}", uid=uid, days=days, status="pending"):
+    if not await db.new_payment(f"upi:{ref}", uid=uid, days=days, inr=inr, status="pending"):
         return True, "Ye screenshot/UTR pehle hi submit ho chuka hai."
     await notify_owners(
         f"💰 UPI payment request\nUser: `{uid}`\nPlan: {label} (₹{inr})\n"
@@ -199,23 +199,11 @@ async def stars_paid(_, m):
               or getattr(p, "payment_charge_id", None) or f"{uid}-{m.id}")
     if key not in PLANS:
         return await notify_owners(f"Unknown payment from {uid}: {charge}")
-    if not await db.new_payment(f"star:{charge}", uid=uid, plan=key, status="approved"):
+    if not await db.new_payment(f"star:{charge}", uid=uid, plan=key, days=PLANS[key][1], stars=PLANS[key][2], status="approved"):
         return  # same update delivered twice
     try:
         await grant(uid, PLANS[key][1])
         await notify_owners(f"User {uid} ne {PLANS[key][0]} premium liya.\nTxn: {charge}")
     except Exception as e:
         await notify_owners(f"PAID but premium failed!\nUser {uid}\nTxn {charge}\n{e}")
-
-async def admin_add(args):
-    if len(args) != 2 or not all(x.isdigit() for x in args):
-        return "Format: USER_ID DAYS"
-    until = await grant(int(args[0]), int(args[1]))
-    return f"Added. Valid till {ist(until)}"
-
-async def admin_rem(args):
-    if len(args) != 1 or not args[0].isdigit():
-        return "Format: USER_ID"
-    await db.unset_fields(int(args[0]), "premium_until")
-    return "Premium hata diya."
 

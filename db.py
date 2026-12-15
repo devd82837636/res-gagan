@@ -11,6 +11,13 @@ from config import MONGO_DB, DB_NAME, MASTER_KEY, OWNER_ID
 _db = AsyncIOMotorClient(MONGO_DB)[DB_NAME]
 users = _db["users"]
 payments = _db["payments"]
+sponsors = _db["sponsors"]
+join_requests = _db["join_requests"]
+coupons = _db["coupons"]
+schedules = _db["schedules"]
+settings_col = _db["settings"]
+BACKUP = {"users": users, "payments": payments, "sponsors": sponsors, "join_requests": join_requests,
+          "coupons": coupons, "schedules": schedules, "settings": settings_col}
 _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(MASTER_KEY.encode()).digest()))
 
 DEFAULTS = {"name": "", "joined": 0, "target_chat": "", "caption_above": False, "replace": [],
@@ -52,6 +59,30 @@ async def refund_quota(uid):
 
 async def reset_quota(uid):
     await set_fields(uid, used_today=0)
+
+# ---- broadcast, settings, coupons ----
+async def all_user_ids():
+    return [d["user_id"] for d in await users.find({"banned": {"$ne": True}}).to_list(None)]
+
+async def get_setting(key, default=""):
+    doc = await settings_col.find_one({"_id": key})
+    return doc["value"] if doc else default
+
+async def set_setting(key, value):
+    await settings_col.update_one({"_id": key}, {"$set": {"value": value}}, upsert=True)
+
+async def new_coupon(code, days, uses):
+    try:
+        await coupons.insert_one({"_id": code, "days": days, "left": uses, "used_by": []})
+        return True
+    except DuplicateKeyError:
+        return False
+
+async def use_coupon(code, uid):
+    """One use per user; returns the coupon or None."""
+    return await coupons.find_one_and_update(
+        {"_id": code, "left": {"$gt": 0}, "used_by": {"$ne": uid}},
+        {"$inc": {"left": -1}, "$push": {"used_by": uid}})
 
 # ---- referrals ----
 async def set_referrer(uid, referrer):

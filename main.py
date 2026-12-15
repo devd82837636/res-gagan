@@ -1,14 +1,17 @@
 import asyncio
 import html
 import logging
+import time
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("pyrogram").setLevel(logging.WARNING)
 
 from aiohttp import web
 from pyrogram import filters, idle
+from pyrogram.enums import ParseMode
 from pyrogram.types import BotCommand, BotCommandScopeChat
 
+import admin
 import db
 import login
 import premium
@@ -23,13 +26,14 @@ from saver import deliver, fetch, retry
 
 log = logging.getLogger("saver")
 slots = asyncio.Semaphore(MAX_CONCURRENT)
+last_support = {}
 
 USAGE = ("Sahi link bhejo, jaise:\n"
          "Public: https://t.me/ChannelName/101\n"
          "Private: https://t.me/c/123456/101 (pehle /login)\n"
          "Range: https://t.me/ChannelName/101-110")
-START_TEXT = ("👋 𝗛𝗜 {name}\n\n"
-              "𝙄 𝘾𝘼𝙉 𝙎𝘼𝙑𝙀 𝙋𝙐𝘽𝙇𝙄𝘾 𝙍𝙀𝙎𝙏𝙍𝙄𝘾𝙏𝙀𝘿 𝘾𝙃𝘼𝙉𝙉𝙀𝙇 𝘾𝙊𝙉𝙏𝙀𝙉𝙏\n\n\n"
+START_TEXT = ("👋 𝗛𝗜 <b>{name}</b>\n\n"
+              "𝙄 𝘾𝘼𝙉 𝙎𝘼𝙑𝙀 𝙋𝙐𝘽𝙇𝙄𝘾/𝙋𝙍𝙄𝙑𝘼𝙏𝙀 𝙍𝙀𝙎𝙏𝙍𝙄𝘾𝙏𝙀𝘿 𝘾𝙃𝘼𝙉𝙉𝙀𝙇 𝘾𝙊𝙉𝙏𝙀𝙉𝙏\n\n\n"
               "𝙎𝙚𝙣𝙙 𝙡𝙞𝙣𝙠 𝙡𝙞𝙠𝙚:\n"
               "• https://t.me/channel/101-120")
 PAGES = [
@@ -64,6 +68,9 @@ PAGES = [
     "**/profile** - ID, plan, referrals, aaj ki limit\nExample: `/profile`\n\n"
     "**/premium** - plans, payment aur transfer\nExample: `/premium`, phir `30 Days` dabao\n\n"
     "**/terms** - niyam\nExample: `/terms`\n\n"
+    "**/redeem** - gift coupon se premium\nExample: `/redeem ABC123`\n\n"
+    "**/support** - admin ko message\nExample: `/support payment ke baad premium nahi mila`\n\n"
+    "**/whatsnew** - naye updates\nExample: `/whatsnew`\n\n"
     "**Referral:** /profile me apna link lo. Har naye user par 1 din premium free.",
 ]
 COMMANDS = [
@@ -76,7 +83,8 @@ COMMANDS = [
     ("remove_delete", "Remove a delete rule"), ("set_footer", "Set footer"),
     ("remove_footer", "Remove footer"), ("rename", "File name tag"), ("setthumb", "Set thumbnail"),
     ("rmthumb", "Remove thumbnail"), ("reset", "Reset settings"), ("setbot", "Add your bot"),
-    ("rembot", "Remove your bot"), ("terms", "Terms")]
+    ("rembot", "Remove your bot"), ("redeem", "Redeem a coupon"),
+    ("support", "Message the admin"), ("whatsnew", "What's new"), ("terms", "Terms")]
 
 def help_markup(page):
     nav = []
@@ -249,7 +257,7 @@ async def start_cmd(_, m):
     links = (("Telegram", JOIN_LINK), ("YouTube", YOUTUBE_LINK), ("Contact Admin", ADMIN_CONTACT))
     rows = [[Button(t, url=u)] for t, u in links if u]
     rows.append([Button("Help", callback_data="help:0"), Button("💎 Premium", callback_data="menu:premium")])
-    text = START_TEXT.format(name=html.escape(m.from_user.first_name or ""))
+    text = START_TEXT.format(name=html.escape((m.from_user.first_name or "").upper()))
     if WELCOME_PHOTO:
         try:
             return await m.reply_photo(WELCOME_PHOTO, caption=text, reply_markup=Markup(rows))
@@ -282,6 +290,38 @@ async def profile_cmd(_, m):
         reply_markup=Markup([[Button("Share & earn 1 day premium",
                                      url=f"https://t.me/share/url?url={quote(link, safe='')}")]]))
 
+@bot.on_message(filters.command("redeem") & private)
+async def redeem_cmd(_, m):
+    uid, args = m.from_user.id, m.command[1:]
+    await reset_flow(uid)
+    if len(args) != 1:
+        return await m.reply_text("Use: /redeem CODE")
+    if not await joined(m):
+        return
+    coupon = await db.use_coupon(args[0].upper(), uid)
+    if not coupon:
+        return await m.reply_text("Code galat hai, khatam ho gaya ya aap use kar chuke ho.")
+    await premium.grant(uid, coupon["days"])
+
+@bot.on_message(filters.command("support") & private)
+async def support_cmd(_, m):
+    uid = m.from_user.id
+    await reset_flow(uid)
+    parts = (m.text or "").split(maxsplit=1)
+    if len(parts) != 2:
+        return await m.reply_text("Use: /support aapka message")
+    if time.time() - last_support.get(uid, 0) < 60:
+        return await m.reply_text("1 minute baad dobara bhejo.")
+    last_support[uid] = time.time()
+    await premium.notify_owners(f"🆘 Support from {uid}:\n\n{parts[1][:3000]}\n\nJawab: /reply {uid} text",
+                                parse_mode=ParseMode.DISABLED)
+    await m.reply_text("Message admin ko bhej diya.")
+
+@bot.on_message(filters.command("whatsnew") & private)
+async def whatsnew_cmd(_, m):
+    await m.reply_text(await db.get_setting("whatsnew", "Abhi koi naya update nahi."),
+                       parse_mode=ParseMode.DISABLED)
+
 @bot.on_message(filters.command("help") & private)
 async def help_cmd(_, m):
     await m.reply_text(PAGES[0], reply_markup=help_markup(0))
@@ -293,54 +333,6 @@ async def help_click(_, q):
         await q.message.reply_text(PAGES[page], reply_markup=help_markup(page))
     else:
         await q.message.edit_text(PAGES[page], reply_markup=help_markup(page))
-    await q.answer()
-
-ADMIN_PROMPTS = {"add": "Bhejo: USER_ID DAYS", "rem": "Bhejo: USER_ID",
-                 "reset_limit": "Bhejo: USER_ID"}
-
-async def admin_action(action, args):
-    if action == "add":
-        return await premium.admin_add(args)
-    if action == "rem":
-        return await premium.admin_rem(args)
-    if action == "reset_limit":
-        if len(args) != 1 or not args[0].isdigit():
-            return "Format: USER_ID"
-        await db.reset_quota(int(args[0]))
-        return "Daily quota reset ho gaya."
-    if action == "stats":
-        return f"Total users: {await db.total_users()}\nActive batches: {len(tasks)}"
-    if action == "menu":
-        await register_commands()
-        return "Command menu refresh ho gaya."
-    return "Use: /admin add | rem | reset_limit | stats | menu"
-
-@bot.on_message(filters.command("admin") & private)
-async def admin_cmd(_, m):
-    uid = m.from_user.id
-    if uid not in OWNER_ID:
-        return
-    await reset_flow(uid)
-    args = m.command[1:]
-    if args:
-        return await m.reply_text(await admin_action(args[0].lower(), args[1:]))
-    rows = [[("Add Premium", "add"), ("Remove Premium", "rem")],
-            [("Reset Limit", "reset_limit"), ("Stats", "stats")],
-            [("Refresh Menu", "menu")]]
-    await m.reply_text("Admin panel:", reply_markup=Markup(
-        [[Button(t, callback_data=f"adm:{k}") for t, k in row] for row in rows]))
-
-@bot.on_callback_query(filters.regex(r"^adm:"))
-async def admin_click(_, q):
-    uid, action = q.from_user.id, q.data.split(":")[1]
-    if uid not in OWNER_ID:
-        return await q.answer("Sirf owner ke liye.", show_alert=True)
-    await reset_flow(uid)
-    if action in ADMIN_PROMPTS:
-        states[uid] = ("admin", action)
-        await q.message.reply_text(ADMIN_PROMPTS[action] + "\n/stop se rok sakte ho.")
-    else:
-        await q.message.reply_text(await admin_action(action, []))
     await q.answer()
 
 @bot.on_message(filters.command("login") & private)
@@ -403,7 +395,7 @@ async def stop_cmd(_, m):
         task.cancel()
     await m.reply_text("Rok diya." if task or busy else "Kuch chal nahi raha.")
 
-@bot.on_message((filters.text | filters.photo) & private & ~filters.regex(r"^/"))
+@bot.on_message((filters.text | filters.photo | filters.video | filters.document) & private & ~filters.regex(r"^/"))
 async def any_message(_, m):
     uid = m.from_user.id
     text = (m.text or "").strip()
@@ -430,9 +422,8 @@ async def any_message(_, m):
             except Exception as e:
                 return await m.reply_text(f"Session kaam nahi kiya: {e}")
         if kind == "admin":
-            states.pop(uid)
-            reply = await admin_action(extra, text.split()) if uid in OWNER_ID else "Not allowed."
-        elif kind == "shot":
+            return await admin.on_input(m, extra)
+        if kind == "shot":
             finished, reply = await premium.submit_screenshot(m, extra)
             if finished:
                 states.pop(uid, None)
@@ -477,8 +468,11 @@ async def main():
         await register_commands()
     except Exception as e:
         log.warning("Command menu failed: %s", e)
+    admin.refresh_menu = register_commands
+    scheduler = asyncio.create_task(admin.scheduler())
     log.info("Bot started")
     await idle()
+    scheduler.cancel()
     await bot.stop()
     await runner.cleanup()
 

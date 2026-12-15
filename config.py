@@ -40,6 +40,6 @@ UPI_ID = os.getenv("UPI_ID", "").strip()
 
 # key: (label, days, stars, rupees). Stars are priced higher so UPI stays cheaper.
 PLANS = {
-    "d15": ("15 Days", 15, _int("STARS_15D", 50), _int("INR_15D", 40)),
-    "d30": ("30 Days", 30, _int("STARS_30D", 75), _int("INR_30D", 60)),
+    "d15": ("15 Days", 15, _int("STARS_15D", 70), _int("INR_15D", 40)),
+    "d30": ("30 Days", 30, _int("STARS_30D", 110), _int("INR_30D", 60)),
 }
