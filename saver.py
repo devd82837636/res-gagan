@@ -110,6 +110,13 @@ async def fetch(bot, user, chat, msg_id, private):
             return msg, user
     return None, None
 
+def media_size(msg):
+    for kind in MEDIA:
+        media = getattr(msg, kind, None)
+        if media:
+            return getattr(media, "file_size", 0) or 0
+    return 0
+
 def progress_reporter(status, label):
     start, last = time.time(), [0.0]
     async def report(done, total):
@@ -143,20 +150,18 @@ async def ffmpeg_jpg(source, out, seek=0):
     return out if os.path.exists(out) else None
 
 async def deliver(sender, source, msg, dest, status, prefs, reply_to=None):
-    """Send msg to dest through `sender`. Returns True on success."""
+    """Send msg to dest through `sender`. Returns the sent message, or None."""
     where = {"reply_to_message_id": reply_to} if reply_to else {}
     if msg.text:
         text = str(getattr(msg.text, "markdown", msg.text))
         changed = apply_rules(text, prefs)
         if changed == text.strip():
-            await retry(sender.send_message, dest, msg.text, entities=msg.entities, **where)
-        else:
-            await retry(sender.send_message, dest, changed or ".", **where)
-        return True
+            return await retry(sender.send_message, dest, msg.text, entities=msg.entities, **where)
+        return await retry(sender.send_message, dest, changed or ".", **where)
 
     kind = next((k for k in MEDIA if getattr(msg, k, None)), None)
     if not kind:
-        return False
+        return None
     media = getattr(msg, kind)
     caption = {} if kind in ("sticker", "video_note") else build_caption(msg, prefs)
     send = getattr(sender, f"send_{kind}")
@@ -173,8 +178,7 @@ async def deliver(sender, source, msg, dest, status, prefs, reply_to=None):
     # and it cannot change the file name or thumbnail.
     if source is sender and final == name and not custom_thumb:
         try:
-            await retry(send, dest, media.file_id, **caption, **where)
-            return True
+            return await retry(send, dest, media.file_id, **caption, **where)
         except Exception as e:
             print(f"Direct send failed, downloading instead: {e}")
 
@@ -185,7 +189,7 @@ async def deliver(sender, source, msg, dest, status, prefs, reply_to=None):
         path = await retry(source.download_media, msg, file_name=os.path.join(tmp, final),
                            progress=progress_reporter(status, "Downloading"))
         if not path:
-            return False
+            return None
 
         extra = {**caption, **where}
         for field in ("duration", "width", "height", "performer", "title"):
@@ -213,5 +217,4 @@ async def deliver(sender, source, msg, dest, status, prefs, reply_to=None):
                 extra["thumb"] = thumb
         if kind != "sticker":
             extra["progress"] = progress_reporter(status, "Uploading")
-        await retry(send, dest, path, **extra)
-    return True
+        return await retry(send, dest, path, **extra)

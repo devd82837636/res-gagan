@@ -3,6 +3,7 @@ from pyrogram.errors import PasswordHashInvalid, SessionPasswordNeeded
 
 from config import API_ID, API_HASH
 from db import save_secret, load_secret, unset_fields
+from lang import tx
 
 pending = {}  # uid -> {"step", "client", "phone", "hash"}
 clients = {}  # uid -> connected user client
@@ -83,32 +84,32 @@ async def handle(uid, text):
         if state["step"] == "phone":
             phone = text.replace(" ", "")
             if not phone.startswith("+"):
-                return "Number country code ke saath bhejo, jaise +91..."
+                return await tx(uid, "login_phone_fmt")
             client = _client(f"login_{uid}")
             state["client"] = client
             await client.connect()
             sent = await client.send_code(phone)
             state.update(step="code", phone=phone, hash=sent.phone_code_hash)
-            return "OTP space ke saath bhejo, jaise: 1 2 3 4 5"
+            return await tx(uid, "login_otp")
         client = state["client"]
         if state["step"] == "code":
             try:
                 await client.sign_in(state["phone"], state["hash"], text.replace(" ", ""))
             except SessionPasswordNeeded:
                 state["step"] = "password"
-                return "2-step password bhejo."
+                return await tx(uid, "login_2fa")
         else:
             try:
                 await client.check_password(text)
             except PasswordHashInvalid:
-                return "Galat password, dobara bhejo ya /stop."
+                return await tx(uid, "login_bad_pw")
         await save_secret(uid, "session", await client.export_session_string())
         await abort(uid)
         await _stop(clients, uid)
-        return "Login ho gaya. Ab private link bhejo."
+        return await tx(uid, "login_done")
     except Exception as e:
         await abort(uid)
-        return f"Login fail: {e}\n/login se dobara try karo."
+        return await tx(uid, "login_fail", e=e)
 
 async def logout(uid):
     await abort(uid)

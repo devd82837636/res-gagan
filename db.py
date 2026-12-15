@@ -4,6 +4,7 @@ import time
 
 from cryptography.fernet import Fernet
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from config import MONGO_DB, DB_NAME, MASTER_KEY, OWNER_ID
@@ -16,6 +17,8 @@ join_requests = _db["join_requests"]
 coupons = _db["coupons"]
 schedules = _db["schedules"]
 settings_col = _db["settings"]
+batches = _db["batches"]
+deletions = _db["deletions"]
 BACKUP = {"users": users, "payments": payments, "sponsors": sponsors, "join_requests": join_requests,
           "coupons": coupons, "schedules": schedules, "settings": settings_col}
 _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(MASTER_KEY.encode()).digest()))
@@ -84,6 +87,39 @@ async def use_coupon(code, uid):
         {"_id": code, "left": {"$gt": 0}, "used_by": {"$ne": uid}},
         {"$inc": {"left": -1}, "$push": {"used_by": uid}})
 
+# ---- running batches (so they can resume after a restart) ----
+async def save_job(uid, job):
+    await batches.replace_one({"_id": uid}, {"_id": uid, **job}, upsert=True)
+
+async def save_progress(uid, pos, stats, failed, size):
+    await batches.update_one({"_id": uid}, {"$set": {"pos": pos, "stats": stats, "failed": failed, "size": size}})
+
+async def get_job(uid):
+    return await batches.find_one({"_id": uid})
+
+async def drop_job(uid):
+    await batches.delete_many({"_id": uid})
+
+async def all_jobs():
+    return await batches.find({}).to_list(None)
+
+# ---- history, offers, auto-delete ----
+async def push_history(uid, entry):
+    await users.update_one({"user_id": uid}, {"$push": {"history": {"$each": [entry], "$slice": -20}}}, upsert=True)
+
+async def get_offer():
+    """Current discount percent, 0 when there is no running offer."""
+    offer = await get_setting("offer", None)
+    return offer["percent"] if offer and offer["until"] > time.time() else 0
+
+async def schedule_delete(chat, msg_id, at, sender):
+    await deletions.replace_one({"_id": f"{chat}:{msg_id}"},
+                                {"_id": f"{chat}:{msg_id}", "chat": chat, "msg": msg_id, "at": at, "sender": sender},
+                                upsert=True)
+
+async def top_referrers(limit=10):
+    return await users.find({"referrals": {"$gt": 0}}).sort("referrals", -1).limit(limit).to_list(limit)
+
 # ---- referrals ----
 async def set_referrer(uid, referrer):
     """Only a brand new user can be referred, and never by themselves."""
@@ -98,9 +134,10 @@ async def claim_referral(uid):
         {"user_id": uid, "referred_by": {"$exists": True}, "ref_done": {"$exists": False}},
         {"$set": {"ref_done": True}})
     if not doc:
-        return None
-    await users.update_one({"user_id": doc["referred_by"]}, {"$inc": {"referrals": 1}})
-    return doc["referred_by"]
+        return None, 0
+    updated = await users.find_one_and_update(
+        {"user_id": doc["referred_by"]}, {"$inc": {"referrals": 1}}, return_document=ReturnDocument.AFTER)
+    return doc["referred_by"], (updated or {}).get("referrals", 1)
 
 async def total_users():
     return await users.count_documents({})

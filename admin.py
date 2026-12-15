@@ -14,12 +14,25 @@ from pyrogram.enums import ParseMode
 import db
 import premium
 from config import OWNER_ID, PLANS
-from core import Button, Markup, bot, private, sponsor_list, states, tasks
+from core import Button, Markup, bot, private, slots, sponsor_list, states, stop_batch, tasks
+from lang import tx
 from saver import retry
 
 log = logging.getLogger("admin")
 refresh_menu = None  # set by main.py
 background = set()   # keeps broadcast tasks alive
+last_alert = {}
+
+async def alert(key, text, cooldown=1800):
+    """Message every owner, but not more than once per `cooldown` seconds for the same key."""
+    if time.time() - last_alert.get(key, 0) < cooldown:
+        return
+    last_alert[key] = time.time()
+    for owner in OWNER_ID:
+        try:
+            await bot.send_message(owner, text, parse_mode=ParseMode.DISABLED)
+        except Exception as e:
+            log.warning("Alert failed: %s", e)
 
 ADMIN_HELP = """⚙️ Admin Panel
 
@@ -34,6 +47,7 @@ ADMIN_HELP = """⚙️ Admin Panel
 /revoke id - Remove a user's premium
 /refund user_id charge_id - Refund a Stars payment
 /resetlimit id - Reset today's free limit
+/offer PERCENT HOURS - Discount on all plans (/offer off to end)
 
 📣 Messages
 /broadcast text - Send to all users (or reply to any message with /broadcast)
@@ -52,6 +66,7 @@ ADMIN_HELP = """⚙️ Admin Panel
 🔧 System
 /backup - Send a database backup now
 /restore - Reply to a backup file to restore it
+/maintenance on [text] - Pause the bot for users (/maintenance off)
 /menu - Refresh the command menu
 
 🆕 More admin commands
@@ -75,6 +90,7 @@ BUTTONS = [
     [("⏰ Schedule", "schedule"), ("📅 Schedules", "schedules")],
     [("❌ Unschedule", "unschedule"), ("🆕 What's New", "setwhatsnew")],
     [("💾 Backup", "backup"), ("♻️ Restore", "restore")],
+    [("🔥 Offer", "offer"), ("🛠 Maintenance", "maintenance")],
     [("🔃 Refresh Menu", "menu")],
     [("📋 All Admin Commands", "help")],
 ]
@@ -89,6 +105,8 @@ PROMPTS = {
     "delgift": "Coupon code bhejo.", "schedule": "Bhejo: YYYY-MM-DD HH:MM message (IST)",
     "unschedule": "Schedule ID bhejo.", "setwhatsnew": "Naya What's New text bhejo.",
     "restore": "Backup file bhejo.",
+    "offer": "Bhejo: PERCENT HOURS (jaise 20 48) ya off",
+    "maintenance": "Bhejo: on [message] ya off",
 }
 NAMES = [c for row in BUTTONS for _, c in row if c != "help"]
 
@@ -254,7 +272,8 @@ async def stats():
     return (f"📊 Stats\nUsers: {len(docs)}\n"
             f"Premium: {sum(d.get('premium_until', 0) > now for d in docs)}\n"
             f"Banned: {sum(bool(d.get('banned')) for d in docs)}\n"
-            f"Active batches: {len(tasks)}\n\n💰 Earnings\nStars: {stars} ⭐\nUPI: ₹{inr}")
+            f"Active batches: {len(tasks)}\n"
+            f"Waiting in queue: {slots.queued()}\n\n💰 Earnings\nStars: {stars} ⭐\nUPI: ₹{inr}")
 
 async def refund(args):
     if len(args) != 2 or not args[0].isdigit():
@@ -303,8 +322,8 @@ async def run(uid, name, arg, msg=None):
         if target in OWNER_ID:
             return "Owner ko ban nahi kar sakte."
         await db.set_fields(target, banned=name == "ban")
-        if name == "ban" and target in tasks:
-            tasks[target].cancel()
+        if name == "ban":
+            await stop_batch(target)
         return f"{target} {name} ho gaya."
     if name == "give":
         if len(args) < 2 or not (args[0].isdigit() and args[1].isdigit()):
@@ -395,8 +414,25 @@ async def run(uid, name, arg, msg=None):
     if name == "setwhatsnew":
         if not arg:
             return PROMPTS[name]
-        await db.set_setting("whatsnew", arg)
+        await db.set_setting("whatsnew_hi", arg)
+        await db.set_setting("whatsnew_en", arg)
         return "What's New update ho gaya."
+    if name == "offer":
+        if args == ["off"]:
+            await db.set_setting("offer", None)
+            return "Offer band ho gaya."
+        if len(args) != 2 or not all(a.isdigit() for a in args) or not 1 <= int(args[0]) <= 90 or not 1 <= int(args[1]) <= 720:
+            return "Format: PERCENT(1-90) HOURS(1-720), jaise: /offer 20 48"
+        await db.set_setting("offer", {"percent": int(args[0]), "until": time.time() + int(args[1]) * 3600})
+        return f"{args[0]}% off chalu, {args[1]} ghante ke liye. Users ko /broadcast se bata sakte ho."
+    if name == "maintenance":
+        if args[:1] == ["off"]:
+            await db.set_setting("maintenance", "")
+            return "Maintenance band. Bot chalu."
+        if args[:1] == ["on"]:
+            await db.set_setting("maintenance", arg[2:].strip() or "default")
+            return "Maintenance chalu. Sirf owner bot use kar sakta hai."
+        return "Format: on [message] ya off"
     if name == "menu":
         await refresh_menu()
         return "Command menu refresh ho gaya."
@@ -453,14 +489,22 @@ async def on_input(m, name):
 async def ban_gate(_, m):
     if not m.from_user or m.from_user.id in OWNER_ID or getattr(m, "successful_payment", None):
         return
-    if (await db.get_user(m.from_user.id)).get("banned"):
-        await m.reply_text("Aap is bot se block ho.")
+    uid = m.from_user.id
+    if (await db.get_user(uid)).get("banned"):
+        await m.reply_text(await tx(uid, "banned"))
+        m.stop_propagation()
+    pause = await db.get_setting("maintenance", "")
+    if pause:
+        await m.reply_text(await tx(uid, "maintenance") if pause == "default" else pause)
         m.stop_propagation()
 
 @bot.on_callback_query(group=-1)
 async def ban_gate_click(_, q):
-    if q.from_user.id not in OWNER_ID and (await db.get_user(q.from_user.id)).get("banned"):
-        await q.answer("Aap block ho.", show_alert=True)
+    uid = q.from_user.id
+    if uid in OWNER_ID:
+        return
+    if (await db.get_user(uid)).get("banned") or await db.get_setting("maintenance", ""):
+        await q.answer(await tx(uid, "banned_short"), show_alert=True)
         q.stop_propagation()
 
 @bot.on_chat_join_request()
