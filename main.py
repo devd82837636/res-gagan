@@ -35,7 +35,8 @@ USAGE = ("Sahi link bhejo, jaise:\n"
 START_TEXT = ("👋 𝗛𝗜 <b>{name}</b>\n\n"
               "𝙄 𝘾𝘼𝙉 𝙎𝘼𝙑𝙀 𝙋𝙐𝘽𝙇𝙄𝘾/𝙋𝙍𝙄𝙑𝘼𝙏𝙀 𝙍𝙀𝙎𝙏𝙍𝙄𝘾𝙏𝙀𝘿 𝘾𝙃𝘼𝙉𝙉𝙀𝙇 𝘾𝙊𝙉𝙏𝙀𝙉𝙏\n\n\n"
               "𝙎𝙚𝙣𝙙 𝙡𝙞𝙣𝙠 𝙡𝙞𝙠𝙚:\n"
-              "• https://t.me/channel/101-120")
+              "• https://t.me/tempmail_dev/101-120\n"
+              "• https://t.me/c/123456/101")
 PAGES = [
     "**📥 Saving (1/4)**\n\n"
     "**Single post:** link bhejo\n`https://t.me/ChannelName/101`\n\n"
